@@ -197,6 +197,8 @@ type Runtime struct {
 	_collator       *collate.Collator
 	parserOptions   []parser.Option
 
+	rootClass *tinyClass
+
 	symbolRegistry map[unistring.String]*Symbol
 
 	fieldsInfoCache  map[reflect.Type]*reflectFieldsInfo
@@ -466,6 +468,12 @@ func (r *Runtime) init() {
 	r.globalObject = &Object{runtime: r}
 	r.newTemplatedObject(getGlobalObjectTemplate(), r.globalObject)
 
+	rootClassKeys := make([]unistring.String, 0)
+	r.rootClass = &tinyClass{
+		keys:       &rootClassKeys,
+		extensible: true,
+	}
+
 	r.vm = &vm{
 		r: r,
 	}
@@ -525,6 +533,18 @@ func (r *Runtime) newBaseObject(proto *Object, class string) (o *baseObject) {
 	return newBaseObjectObj(v, proto, class)
 }
 
+func (r *Runtime) newTinyObject(proto *Object) (o *tinyObject) {
+	stats.incTinyObjectCreates()
+	v := &Object{runtime: r}
+	o = &tinyObject{
+		class:     r.rootClass,
+		prototype: proto,
+		val:       v,
+	}
+	v.self = o
+	return
+}
+
 func (r *Runtime) newGuardedObject(proto *Object, class string) (o *guardedObject) {
 	v := &Object{runtime: r}
 	o = newGuardedObj(proto, class)
@@ -534,13 +554,17 @@ func (r *Runtime) newGuardedObject(proto *Object, class string) (o *guardedObjec
 	return
 }
 
-func (r *Runtime) NewObject() (v *Object) {
+func (r *Runtime) newBaseObjectVal() *Object {
 	return r.newBaseObject(r.global.ObjectPrototype, classObject).val
+}
+
+func (r *Runtime) NewObject() (v *Object) {
+	return r.newTinyObject(r.global.ObjectPrototype).val
 }
 
 // CreateObject creates an object with given prototype. Equivalent of Object.create(proto).
 func (r *Runtime) CreateObject(proto *Object) *Object {
-	return r.newBaseObject(proto, classObject).val
+	return r.newTinyObject(proto).val
 }
 
 func (r *Runtime) NewArray(items ...interface{}) *Object {
@@ -683,7 +707,7 @@ func (r *Runtime) newNativeConstructor(call func(ConstructorCall) *Object, name 
 		},
 	}
 
-	f.f = func(c FunctionCall) Value {
+	f.callFn = func(c FunctionCall) Value {
 		thisObj, _ := c.This.(*Object)
 		if thisObj != nil {
 			res := call(ConstructorCall{
@@ -698,14 +722,14 @@ func (r *Runtime) newNativeConstructor(call func(ConstructorCall) *Object, name 
 		return f.defaultConstruct(call, c.Arguments, nil)
 	}
 
-	f.construct = func(args []Value, newTarget *Object) *Object {
+	f.constructFn = func(args []Value, newTarget *Object) *Object {
 		return f.defaultConstruct(call, args, newTarget)
 	}
 
 	v.self = f
 	f.init(name, intToValue(length))
 
-	proto := r.NewObject()
+	proto := r.newBaseObjectVal()
 	proto.self._putProp("constructor", v, true, false, true)
 	f._putProp("prototype", proto, true, false, false)
 
@@ -737,9 +761,9 @@ func (r *Runtime) newNativeFuncAndConstruct(v *Object, call func(call FunctionCa
 				extensible: true,
 				prototype:  r.getFunctionPrototype(),
 			},
+			callFn:      call,
+			constructFn: ctor,
 		},
-		f:         call,
-		construct: ctor,
 	}
 	v.self = f
 	f.init(name, l)
@@ -761,8 +785,8 @@ func (r *Runtime) newNativeFunc(call func(FunctionCall) Value, name unistring.St
 				extensible: true,
 				prototype:  r.getFunctionPrototype(),
 			},
+			callFn: call,
 		},
-		f: call,
 	}
 	v.self = f
 	f.init(name, intToValue(int64(length)))
@@ -781,8 +805,8 @@ func (r *Runtime) newIteratorNextFunc(call func(FunctionCall) Value, length int6
 					extensible: true,
 					prototype:  r.getFunctionPrototype(),
 				},
+				callFn: call,
 			},
-			f: call,
 		},
 		getNextResult: getNextResult,
 	}
@@ -804,8 +828,8 @@ func (r *Runtime) newWrappedFunc(value reflect.Value) *Object {
 					extensible: true,
 					prototype:  r.getFunctionPrototype(),
 				},
+				callFn: r.wrapReflectFunc(value),
 			},
-			f: r.wrapReflectFunc(value),
 		},
 		wrapped: value,
 	}
@@ -827,9 +851,9 @@ func (r *Runtime) newNativeFuncConstructObj(v *Object, construct func(args []Val
 				extensible: true,
 				prototype:  r.getFunctionPrototype(),
 			},
+			callFn:      r.constructToCall(construct, proto),
+			constructFn: r.wrapNativeConstruct(construct, v, proto),
 		},
-		f:         r.constructToCall(construct, proto),
-		construct: r.wrapNativeConstruct(construct, v, proto),
 	}
 
 	f.init(name, intToValue(int64(length)))
@@ -850,8 +874,8 @@ func (r *Runtime) newNativeFuncConstructProto(v *Object, construct func(args []V
 	f.extensible = true
 	v.self = f
 	f.prototype = proto
-	f.f = r.constructToCall(construct, prototype)
-	f.construct = r.wrapNativeConstruct(construct, v, prototype)
+	f.callFn = r.constructToCall(construct, prototype)
+	f.constructFn = r.wrapNativeConstruct(construct, v, prototype)
 	f.init(name, intToValue(length))
 	if prototype != nil {
 		f._putProp("prototype", prototype, false, false, false)
@@ -881,11 +905,11 @@ func (r *Runtime) builtin_Number(call FunctionCall) Value {
 			if bigint, ok := primValue.(*valueBigInt); ok {
 				return bigint.numberValue()
 			}
-			return primValue.ToNumber()
+			return toNumberValue(primValue)
 		case *valueBigInt:
 			return t.numberValue()
 		default:
-			return t.ToNumber()
+			return toNumberValue(t)
 		}
 	} else {
 		return valueInt(0)
@@ -901,12 +925,12 @@ func (r *Runtime) builtin_newNumber(args []Value, proto *Object) *Object {
 			if bigint, ok := primValue.(*valueBigInt); ok {
 				v = bigint.numberValue()
 			} else {
-				v = primValue.ToNumber()
+				v = toNumberValue(primValue)
 			}
 		case *valueBigInt:
 			v = t.numberValue()
 		default:
-			v = t.ToNumber()
+			v = toNumberValue(t)
 		}
 	} else {
 		v = intToValue(0)
@@ -941,7 +965,7 @@ func (r *Runtime) builtin_newBoolean(args []Value, proto *Object) *Object {
 }
 
 func (r *Runtime) builtin_new(construct *Object, args []Value) *Object {
-	return r.toConstructor(construct)(args, construct)
+	return r.toConstructor(construct)(nilSafeArgs(args), construct)
 }
 
 func (r *Runtime) builtin_thrower(call FunctionCall) Value {
@@ -1046,7 +1070,7 @@ func (r *Runtime) checkObjectCoercible(v Value) {
 }
 
 func toInt8(v Value) int8 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return int8(i)
 	}
@@ -1061,7 +1085,7 @@ func toInt8(v Value) int8 {
 }
 
 func toUint8(v Value) uint8 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return uint8(i)
 	}
@@ -1076,7 +1100,7 @@ func toUint8(v Value) uint8 {
 }
 
 func toUint8Clamp(v Value) uint8 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		if i < 0 {
 			return 0
@@ -1115,7 +1139,7 @@ func toUint8Clamp(v Value) uint8 {
 }
 
 func toInt16(v Value) int16 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return int16(i)
 	}
@@ -1151,7 +1175,7 @@ func floatToUint32(f float64) uint32 {
 }
 
 func toUint16(v Value) uint16 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return uint16(i)
 	}
@@ -1163,7 +1187,7 @@ func toUint16(v Value) uint16 {
 }
 
 func toInt32(v Value) int32 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return int32(i)
 	}
@@ -1175,7 +1199,7 @@ func toInt32(v Value) int32 {
 }
 
 func toUint32(v Value) uint32 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return uint32(i)
 	}
@@ -1187,7 +1211,7 @@ func toUint32(v Value) uint32 {
 }
 
 func toInt64(v Value) int64 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return int64(i)
 	}
@@ -1202,7 +1226,7 @@ func toInt64(v Value) int64 {
 }
 
 func toUint64(v Value) uint64 {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return uint64(i)
 	}
@@ -1217,7 +1241,7 @@ func toUint64(v Value) uint64 {
 }
 
 func toInt(v Value) int {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return int(i)
 	}
@@ -1232,7 +1256,7 @@ func toInt(v Value) int {
 }
 
 func toUint(v Value) uint {
-	v = v.ToNumber()
+	v = toNumberValue(v)
 	if i, ok := v.(valueInt); ok {
 		return uint(i)
 	}
@@ -1288,7 +1312,7 @@ repeat:
 	default:
 		// Legacy behaviour as specified in https://tc39.es/ecma262/#sec-arraysetlength (see the note)
 		n2 := toUint32(v)
-		n1 := v.ToNumber()
+		n1 := toNumberValue(v)
 		if f, ok := n1.(valueFloat); ok {
 			f := float64(f)
 			if f != 0 || !math.Signbit(f) {
@@ -1325,6 +1349,29 @@ func safeMul(left, right int) int {
 	panic(rangeError("Integer overflow"))
 }
 
+// safeMul32 is like safeMul, but only checks for overflow on 32-bit platforms.
+// The operands used by the TypedArray and DataView code are bounded by the
+// ECMAScript index range, which fits into an int on 64-bit platforms, so the
+// check is a no-op there.
+func safeMul32(left, right int) int {
+	if bits.UintSize == 32 {
+		return safeMul(left, right)
+	}
+	return left * right
+}
+
+// safeAdd32 is like safeMul32, but for addition. See safeMul32.
+func safeAdd32(left, right int) int {
+	if bits.UintSize == 32 {
+		res := left + right
+		if (right > 0 && res < left) || (right < 0 && res > left) {
+			panic(rangeError("Integer overflow"))
+		}
+		return res
+	}
+	return left + right
+}
+
 func toStringLen(n int) int {
 	if n < 0 {
 		panic(rangeError("Invalid string length"))
@@ -1344,13 +1391,27 @@ func toIntClamp(i int64) int {
 	return int(i)
 }
 
+func valueToIntClamp(v Value) int {
+	if i, ok := v.(valueInt); ok {
+		return toIntClamp(int64(i))
+	}
+	return toIntClamp(v.ToInteger())
+}
+
 func (r *Runtime) toIndex(v Value) int {
+	num := r.toIndex64(v)
+	if bits.UintSize == 32 && num >= math.MaxInt32 {
+		panic(r.newErrorf(r.getRangeError(), "Index %s overflows int", v.String()))
+	}
+	return int(num)
+}
+
+// toIndex64 is the same as toIndex, but returns int64 so that the full
+// ECMAScript index range (up to 2^53-1) can be represented on 32-bit platforms.
+func (r *Runtime) toIndex64(v Value) int64 {
 	num := v.ToInteger()
 	if num >= 0 && num < maxInt {
-		if bits.UintSize == 32 && num >= math.MaxInt32 {
-			panic(r.newErrorf(r.getRangeError(), "Index %s overflows int", v.String()))
-		}
-		return int(num)
+		return num
 	}
 	panic(r.newErrorf(r.getRangeError(), "Invalid index %s", v.String()))
 }
@@ -2609,7 +2670,7 @@ func AssertFunction(v Value) (Callable, bool) {
 				err = obj.runtime.runWrapped(func() {
 					ret = f(FunctionCall{
 						This:      nilSafe(this),
-						Arguments: args,
+						Arguments: nilSafeArgs(args),
 					})
 				})
 				return
@@ -2629,7 +2690,7 @@ func AssertConstructor(v Value) (Constructor, bool) {
 		if ctor := obj.self.assertConstructor(); ctor != nil {
 			return func(newTarget *Object, args ...Value) (ret *Object, err error) {
 				err = obj.runtime.runWrapped(func() {
-					ret = ctor(args, newTarget)
+					ret = ctor(nilSafeArgs(args), newTarget)
 				})
 				return
 			}, true
@@ -2817,8 +2878,29 @@ func createDataPropertyOrThrow(o *Object, p Value, v Value) {
 	}, true)
 }
 
+func toStringValue(v Value) Value {
+	switch s := v.(type) {
+	case asciiString, unicodeString, valueInt, valueFloat, valueBool:
+		return v
+	case *concatString:
+		if left, right := s.load(); right == nil {
+			return toStringValue(left)
+		}
+		return v
+	}
+	return v.ToString()
+}
+
+func toNumberValue(v Value) Value {
+	switch v := v.(type) {
+	case valueInt, valueFloat:
+		return v
+	}
+	return v.ToNumber()
+}
+
 func toPropertyKey(key Value) Value {
-	return key.ToString()
+	return toStringValue(key)
 }
 
 func (r *Runtime) getVStr(v Value, p unistring.String) Value {
@@ -3143,6 +3225,18 @@ func nilSafe(v Value) Value {
 	return _undefined
 }
 
+// nilSafeArgs replaces nil values in args with undefined in place. These are
+// always argument slices, where nil has no meaning and is equivalent to
+// undefined.
+func nilSafeArgs(args []Value) []Value {
+	for i, arg := range args {
+		if arg == nil {
+			args[i] = _undefined
+		}
+	}
+	return args
+}
+
 func isArray(object *Object) bool {
 	self := object.self
 	if proxy, ok := self.(*proxyObject); ok {
@@ -3237,12 +3331,12 @@ func (r *Runtime) trackPromiseRejection(p *Promise, operation PromiseRejectionOp
 }
 
 func (r *Runtime) callJobCallback(job *jobCallback, this Value, args ...Value) Value {
-	return job.callback(FunctionCall{This: nilSafe(this), Arguments: args})
+	return job.callback(FunctionCall{This: nilSafe(this), Arguments: nilSafeArgs(args)})
 }
 
 func (r *Runtime) invoke(v Value, p unistring.String, args ...Value) Value {
 	o := v.ToObject(r)
-	return r.toCallable(o.self.getStr(p, nil))(FunctionCall{This: v, Arguments: args})
+	return r.toCallable(o.self.getStr(p, nil))(FunctionCall{This: v, Arguments: nilSafeArgs(args)})
 }
 
 func (r *Runtime) iterableToList(iterable Value, method func(FunctionCall) Value) []Value {
@@ -3564,4 +3658,33 @@ func (r *Runtime) GetContextValues() map[string]interface{} {
 		return nil
 	}
 	return maps.Clone(r.contextValues)
+}
+
+// A helper to avoid boxing of asciiString and unicodeString in their baseObject method.
+func (r *Runtime) baseObject(v Value) *Object {
+	if o, ok := v.(*Object); ok {
+		return o
+	}
+	return r.baseObjectNonObject(v)
+}
+
+func (r *Runtime) baseObjectNonObject(v Value) *Object {
+	s, ok := v.(String)
+	if !ok {
+		return v.baseObject(r)
+	}
+	if cs, ok := s.(*concatString); ok {
+		if left, right := cs.load(); right == nil {
+			s = left
+		}
+	}
+	ss := r.getStringSingleton()
+	l := s.Length()
+	if ss.value == nil || ss.length != l {
+		ss.setLength(l)
+	}
+	// s is still a String interface, so assigning it to ss.value reuses the existing
+	// interface box instead of boxing a new one.
+	ss.value = s
+	return ss.val
 }

@@ -6028,6 +6028,25 @@ func TestClassNamedEval(t *testing.T) {
 	testScript(SCRIPT, valueTrue, t)
 }
 
+func TestClassComputedFieldNamedEval(t *testing.T) {
+	const SCRIPT = `
+	const strKey = "k";
+	const symKey = Symbol("s");
+	class C {
+		[strKey] = () => {};
+		static [strKey] = function () {};
+		[symKey] = function () {};
+		["named"] = function foo() {};
+	}
+	const c = new C();
+	assert.sameValue(c[strKey].name, "k", "instance arrow");
+	assert.sameValue(C[strKey].name, "k", "static function");
+	assert.sameValue(c[symKey].name, "[s]", "symbol key");
+	assert.sameValue(c.named.name, "foo", "named function keeps its name");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
 func TestClassNonDerived(t *testing.T) {
 	const SCRIPT = `
 	function initF() {
@@ -6517,6 +6536,36 @@ func TestClassFieldSpecial(t *testing.T) {
 		static async
 	}
 	new D().async === 1 && "async" in D;
+	`
+	testScript(SCRIPT, valueTrue, t)
+}
+
+func TestClassFieldSuperProperty(t *testing.T) {
+	const SCRIPT = `
+	class A {
+		f() {
+			return "A.f";
+		}
+		static f() {
+			return "A.static f";
+		}
+	}
+	let PROP = "f";
+	class B extends A {
+		x = super.f;
+		y = super[PROP];
+		z = super.f();
+		w = super.f = 1;
+		static sx = super.f;
+		static sy = super[PROP];
+		static sz = super.f();
+		static sw = super.f = 1;
+	}
+	let b = new B();
+	b.x === A.prototype.f && b.y === A.prototype.f && b.z === "A.f" && b.w === 1 &&
+		b.f === 1 && b.hasOwnProperty("f") && A.prototype.f() === "A.f" &&
+		B.sx === A.f && B.sy === A.f && B.sz === "A.static f" && B.sw === 1 &&
+		B.f === 1 && B.hasOwnProperty("f") && A.f() === "A.static f";
 	`
 	testScript(SCRIPT, valueTrue, t)
 }

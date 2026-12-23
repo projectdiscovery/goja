@@ -163,6 +163,8 @@ assert.sameValue(new Number(7n).valueOf(), 7, "new 7");
 
 func TestBigIntConversionErrors(t *testing.T) {
 	const SCRIPT = `
+assert.throws(TypeError, () => { BigInt(); }, "no argument");
+assert.throws(TypeError, () => { BigInt(undefined); }, "undefined");
 assert.throws(SyntaxError, () => { BigInt([1, 2]); }, "array");
 assert.throws(SyntaxError, () => { BigInt({}); }, "plain object");
 assert.throws(SyntaxError, () => { BigInt({ toString() { return "1.5"; } }); }, "object to non-integer string");
@@ -189,6 +191,20 @@ assert.sameValue(BigInt.asUintN(undefined, 5n), 0n, "asUintN undefined bits");
 	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
 
+func TestBigIntAsIntNLargeBits(t *testing.T) {
+	const SCRIPT = `
+assert.sameValue(BigInt.asIntN(2 ** 53 - 1, 1n << 63n), 1n << 63n, "asIntN max bits positive");
+assert.sameValue(BigInt.asIntN(2 ** 53 - 1, -(1n << 63n)), -(1n << 63n), "asIntN max bits negative");
+assert.sameValue(BigInt.asUintN(2 ** 53 - 1, 1n << 63n), 1n << 63n, "asUintN max bits");
+assert.sameValue(BigInt.asIntN(2 ** 48, 5n), 5n, "asIntN large bits");
+assert.sameValue(BigInt.asUintN(2 ** 48, 5n), 5n, "asUintN large bits");
+assert.sameValue(BigInt.asIntN(64, -(1n << 63n)), -(1n << 63n), "asIntN min value");
+assert.sameValue(BigInt.asIntN(64, 1n << 63n), -(1n << 63n), "asIntN wraps");
+assert.sameValue(BigInt.asIntN(0, 0n), 0n, "asIntN zero bits");
+`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
 func BenchmarkBigIntHash(b *testing.B) {
 	v := (*valueBigInt)(big.NewInt(4564376546398675))
 	h := &maphash.Hash{}
@@ -211,4 +227,16 @@ func BenchmarkStringToBigInt(b *testing.B) {
 			stringToBigInt("09223372036854775808")
 		}
 	})
+}
+
+func TestBigIntPrototypeOwnProperties(t *testing.T) {
+	const SCRIPT = `
+	assert(compareArray(Object.getOwnPropertyNames(BigInt.prototype).sort(), ["constructor", "toLocaleString", "toString", "valueOf"]), "own property names");
+	const o = Object(1n);
+	assert.sameValue(o.length, undefined, "length");
+	assert.sameValue(o.name, undefined, "name");
+	assert.sameValue(Array.prototype.push.call(o, 5), 1, "push");
+	assert.sameValue(o[0], 5);
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
