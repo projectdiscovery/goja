@@ -41,6 +41,42 @@ func TestArrayCanonicalIndex(t *testing.T) {
 	testScript(SCRIPT, _undefined, t)
 }
 
+func TestArrayDeleteLengthStrict(t *testing.T) {
+	const SCRIPT = `
+	function check(label, a) {
+		var len = a.length;
+		if (delete a.length !== false) {
+			throw new Error(label + ": sloppy delete");
+		}
+		if (Reflect.deleteProperty(a, "length") !== false) {
+			throw new Error(label + ": Reflect.deleteProperty");
+		}
+		var thrown = false;
+		try {
+			(function() {
+				"use strict";
+				delete a.length;
+			})();
+		} catch (e) {
+			thrown = e instanceof TypeError;
+		}
+		if (!thrown) {
+			throw new Error(label + ": no TypeError");
+		}
+		if (a.length !== len) {
+			throw new Error(label + ": length changed");
+		}
+	}
+
+	check("dense", [1, 2, 3]);
+	var sparse = [];
+	sparse[100000] = 1;
+	check("sparse", sparse);
+	`
+
+	testScript(SCRIPT, _undefined, t)
+}
+
 func BenchmarkArrayGetStr(b *testing.B) {
 	b.StopTimer()
 	r := New()
@@ -168,6 +204,64 @@ func TestArrayProtoAtLengthBeforeIndex(t *testing.T) {
 	};
 	assert.sameValue(Array.prototype.at.call(obj, index), "b", "result");
 	assert(compareArray(order, ["length", "index"]), "order: " + order);
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestArrayNonWritableLengthSetDoesNotConvert(t *testing.T) {
+	const SCRIPT = `
+	function check(a) {
+		Object.freeze(a);
+		var calls = 0;
+		var v = { valueOf: function() { calls++; return 3; } };
+		a.length = "s";
+		assert.sameValue(a.length, 3, "sloppy invalid length");
+		a.length = v;
+		assert.sameValue(calls, 0, "valueOf calls");
+		assert.throws(TypeError, function() {
+			"use strict";
+			a.length = "s";
+		}, "strict invalid length");
+		assert.throws(TypeError, function() {
+			"use strict";
+			a.length = v;
+		}, "strict object");
+		assert.sameValue(calls, 0, "valueOf calls (strict)");
+		assert.throws(RangeError, function() {
+			Object.defineProperty(a, "length", {value: "s"});
+		}, "defineProperty still converts first");
+	}
+	check([1, 2, 3]);
+	var s = [1, 2, 3];
+	s[100000] = 1;
+	s.length = 3;
+	check(s);
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestTemplatedArrayFrozenPrototypeLengthSetDoesNotConvert(t *testing.T) {
+	const SCRIPT = `
+	var proto = Array.prototype;
+	Object.freeze(proto);
+	assert.sameValue(Object.isFrozen(proto), true, "frozen");
+
+	var calls = 0;
+	var v = { valueOf: function() { calls++; return 0; } };
+
+	assert.throws(TypeError, function() {
+		"use strict";
+		proto.length = "s";
+	}, "strict invalid length");
+	assert.sameValue(calls, 0, "valueOf calls (strict invalid)");
+
+	assert.throws(TypeError, function() {
+		"use strict";
+		proto.length = v;
+	}, "strict object");
+	assert.sameValue(calls, 0, "valueOf calls (strict object)");
+
+	assert.sameValue(proto.length, 0, "length kept");
 	`
 	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
