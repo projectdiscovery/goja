@@ -906,6 +906,85 @@ func TestArrayCircularReferenceComparison(t *testing.T) {
 	testScript(SCRIPT, valueTrue, t)
 }
 
+func TestArrayMethodsSkipHolesOfProxy(t *testing.T) {
+	const SCRIPT = `
+	var log = [];
+	var p = new Proxy([1, , 3], {
+		has: function(t, k) { log.push("has " + String(k)); return k in t; },
+		get: function(t, k) { if (typeof k === "string") log.push("get " + k); return t[k]; }
+	});
+	var res = [
+		Array.prototype.every.call(p, function(x) { return x; }),
+		Array.prototype.some.call(p, function(x) { return x === undefined; }),
+		Array.prototype.filter.call(p, function() { return true; }).length,
+		1 in Array.prototype.map.call(p, function(x) { return x; }),
+		Array.prototype.reduce.call(p, function(a, x) { return a + x; }),
+		Array.prototype.reduceRight.call(p, function(a, x) { return a + x; }),
+		1 in Array.prototype.slice.call(p),
+	];
+	var c = [].concat(p);
+	res.push(c.length, 1 in c);
+	var n = 0;
+	Array.prototype.forEach.call(p, function() { n++; });
+	res.push(n);
+	// Without an initial value, reduce and reduceRight throw if there are only holes.
+	var holes = new Proxy([, , ,], {});
+	["reduce", "reduceRight"].forEach(function(name) {
+		try {
+			res.push(Array.prototype[name].call(holes, function() { return "called"; }));
+		} catch (e) {
+			res.push(e.name);
+		}
+	});
+	// The proxy is only on the prototype chain.
+	var a = [1, , 3];
+	Object.setPrototypeOf(a, new Proxy([], { get: function(t, k, r) { return Reflect.get(t, k, r); } }));
+	res.push(a.every(function(x) { return x; }));
+	// HasProperty comes first, Get only follows if the property exists.
+	log.length = 0;
+	Array.prototype.forEach.call(p, function() {});
+	res.push(log.join());
+	log.length = 0;
+	[].concat(p);
+	res.push(log.join());
+	// at() only does Get.
+	log.length = 0;
+	Array.prototype.at.call(p, 1);
+	res.push(log.join());
+	res.join("|");
+	`
+	testScript(SCRIPT, asciiString("true|false|2|false|4|4|false|3|false|2|TypeError|TypeError|true|get length,has 0,get 0,has 1,has 2,get 2|get length,has 0,get 0,has 1,has 2,get 2|get length,get 1"), t)
+}
+
+func TestArrayIndexOfNilValue(t *testing.T) {
+	vm := New()
+	// An existing inherited property whose Go accessor returns nil has the value undefined.
+	proto := vm.NewObject()
+	if err := proto.DefineAccessorProperty("0", vm.ToValue(func(FunctionCall) Value { return nil }), nil, FLAG_TRUE, FLAG_TRUE); err != nil {
+		t.Fatal(err)
+	}
+	obj := vm.NewObject()
+	if err := obj.Set("length", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := obj.SetPrototype(proto); err != nil {
+		t.Fatal(err)
+	}
+	vm.Set("obj", obj)
+	vm.Set("dyn", vm.NewDynamicArray(&testDynArray{r: vm, a: []Value{nil}}))
+	const SCRIPT = `
+	[
+		Array.prototype.indexOf.call(obj, undefined),
+		Array.prototype.lastIndexOf.call(obj, undefined),
+		Array.prototype.indexOf.call(obj, null),
+		Array.prototype.lastIndexOf.call(obj, null),
+		Array.prototype.indexOf.call(dyn, undefined),
+		Array.prototype.lastIndexOf.call(dyn, undefined),
+	].join();
+	`
+	vm.testScript(SCRIPT, asciiString("0,0,-1,-1,0,0"), t)
+}
+
 func TestArrayWithReadsLengthBeforeIndex(t *testing.T) {
 	const SCRIPT = `
 	var log = [];
