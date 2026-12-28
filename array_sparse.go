@@ -133,6 +133,10 @@ func (a *sparseArrayObject) hasAndGetStr(name unistring.String, receiver Value) 
 	return a.hasAndGetOwnStr(name, a.getOwnPropStr(name), receiver)
 }
 
+func (a *sparseArrayObject) hasAndGetIdx(idx valueInt, receiver Value) (Value, bool) {
+	return a.hasAndGetOwnIdx(idx, a.getOwnPropIdx(idx), receiver)
+}
+
 func (a *sparseArrayObject) getOwnPropStr(name unistring.String) Value {
 	if idx := strToArrayIdx(name); idx != math.MaxUint32 {
 		return a._getIdx(idx)
@@ -414,7 +418,7 @@ func (a *sparseArrayObject) _deleteIdxProp(idx uint32, throw bool) bool {
 	if i < len(a.items) && a.items[i].idx == idx {
 		if p, ok := a.items[i].value.(*valueProperty); ok {
 			if !p.configurable {
-				a.val.runtime.typeErrorResult(throw, "Cannot delete property '%d' of %s", idx, a.val.toString())
+				a.val.runtime.typeErrorResult(throw, "Cannot delete property '%d' of %s", idx, a.val.runtime.objectproto_toString(FunctionCall{This: a.val}))
 				return false
 			}
 			a.propValueCount--

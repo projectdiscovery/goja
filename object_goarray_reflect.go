@@ -125,6 +125,13 @@ func (o *objectGoArrayReflect) hasAndGetStr(name unistring.String, receiver Valu
 	return o.hasAndGetOwnStr(name, ownProp, receiver)
 }
 
+func (o *objectGoArrayReflect) hasAndGetIdx(idx valueInt, receiver Value) (Value, bool) {
+	if idx := toIntStrict(int64(idx)); idx >= 0 && idx < o.fieldsValue.Len() {
+		return o._getIdx(idx), true
+	}
+	return o.objectGoReflect.hasAndGetStr(idx.string(), receiver)
+}
+
 func (o *objectGoArrayReflect) getStr(name unistring.String, receiver Value) Value {
 	var ownProp Value
 	if name == "length" {
@@ -167,6 +174,12 @@ func (o *objectGoArrayReflect) getOwnPropIdx(idx valueInt) Value {
 }
 
 func (o *objectGoArrayReflect) _putIdx(idx int, v Value, throw bool) bool {
+	if l := o.fieldsValue.Len(); idx >= l {
+		// a slice has been extended by now
+		o.val.runtime.typeErrorResult(throw, "Cannot set element %d of a Go array of length %d", idx, l)
+		return false
+	}
+
 	cached := o.valueCache.get(idx)
 	if cached != nil {
 		copyReflectValueWrapper(cached)
@@ -250,6 +263,10 @@ func (o *objectGoArrayReflect) defineOwnPropertyIdx(idx valueInt, descr Property
 		}
 		val := descr.Value
 		if val == nil {
+			if i < o.fieldsValue.Len() {
+				// no new value (e.g. Object.seal()), keep the current one
+				return true
+			}
 			val = _undefined
 		}
 		return o.putIdx(i, val, throw)
@@ -265,6 +282,10 @@ func (o *objectGoArrayReflect) defineOwnPropertyStr(name unistring.String, descr
 		}
 		val := descr.Value
 		if val == nil {
+			if idx < o.fieldsValue.Len() {
+				// no new value (e.g. Object.seal()), keep the current one
+				return true
+			}
 			val = _undefined
 		}
 		return o.putIdx(idx, val, throw)

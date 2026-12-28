@@ -1,6 +1,10 @@
 package goja
 
-import "github.com/projectdiscovery/goja/unistring"
+import (
+	"reflect"
+
+	"github.com/projectdiscovery/goja/unistring"
+)
 
 type argumentsObject struct {
 	baseObject
@@ -17,15 +21,7 @@ type mappedProperty struct {
 // object itself.
 func (a *argumentsObject) hasAndGetStr(name unistring.String, receiver Value) (Value, bool) {
 	if mapped, ok := a.values[name].(*mappedProperty); ok {
-		if mapped.writable && mapped.enumerable && mapped.configurable {
-			return *mapped.v, true
-		}
-		return &valueProperty{
-			value:        *mapped.v,
-			writable:     mapped.writable,
-			configurable: mapped.configurable,
-			enumerable:   mapped.enumerable,
-		}, true
+		return *mapped.v, true
 	}
 	return a.baseObject.hasAndGetStr(name, receiver)
 }
@@ -139,6 +135,10 @@ func (a *argumentsObject) defineOwnPropertyStr(name unistring.String, descr Prop
 	}
 
 	return a.baseObject.defineOwnPropertyStr(name, descr, throw)
+}
+
+func (a *argumentsObject) exportType() reflect.Type {
+	return reflectTypeArray
 }
 
 func (a *argumentsObject) export(ctx *objectExportCtx) interface{} {

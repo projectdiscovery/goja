@@ -57,6 +57,13 @@ func (o *objectGoSlice) hasAndGetStr(name unistring.String, receiver Value) (Val
 	return o.hasAndGetOwnStr(name, o.getOwnPropStr(name), receiver)
 }
 
+func (o *objectGoSlice) hasAndGetIdx(idx valueInt, receiver Value) (Value, bool) {
+	if idx := int64(idx); idx >= 0 && idx < int64(len(*o.data)) {
+		return o._getIdx(int(idx)), true
+	}
+	return o.hasAndGetOwnIdx(idx, nil, receiver)
+}
+
 func (o *objectGoSlice) getStr(name unistring.String, receiver Value) Value {
 	var ownProp Value
 	if idx := strToGoIdx(name); idx >= 0 && idx < len(*o.data) {
@@ -224,6 +231,10 @@ func (o *objectGoSlice) defineOwnPropertyIdx(idx valueInt, descr PropertyDescrip
 		}
 		val := descr.Value
 		if val == nil {
+			if i < len(*o.data) {
+				// no new value (e.g. Object.seal()), keep the current one
+				return true
+			}
 			val = _undefined
 		}
 		o.putIdx(i, val, throw)
@@ -240,6 +251,10 @@ func (o *objectGoSlice) defineOwnPropertyStr(name unistring.String, descr Proper
 		}
 		val := descr.Value
 		if val == nil {
+			if idx < len(*o.data) {
+				// no new value (e.g. Object.seal()), keep the current one
+				return true
+			}
 			val = _undefined
 		}
 		o.putIdx(idx, val, throw)
